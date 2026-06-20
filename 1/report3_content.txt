@@ -1,0 +1,278 @@
+================================================================
+实习报告三 — 文字内容（可直接复制到docx）
+================================================================
+
+====================
+1）介绍运行WRF流程
+====================
+
+a. ln -sf ../../WPS/met_em.d0*.nc . 目的作用
+
+该命令用于将WPS前处理阶段生成的met_em文件链接到WRF运行目录。
+- ln：Linux创建链接的命令
+- -s：创建软链接（符号链接），而非硬链接
+- -f：强制覆盖已存在的同名链接
+- ../../WPS/met_em.d0*.nc：源文件路径，通配符匹配WPS目录下所有域的met_em文件（met_em.d01.nc、met_em.d02.nc等）
+- .：当前目录作为目标
+
+met_em文件包含WPS整理好的初始场和边界场数据（地形、气压层气象要素等），是WRF模式real.exe和wrf.exe的输入。使用软链接而非复制，可节省磁盘空间并保持数据一致性。
+
+b. 如何用作业管理提交任务运行wrf.exe
+
+WRF通常通过高性能计算集群的作业调度系统提交运行。以PBS为例：
+
+1) 编写作业脚本（如run_wrf.pbs）：
+   #!/bin/bash
+   #PBS -N wrf_run
+   #PBS -l nodes=2:ppn=16
+   #PBS -l walltime=06:00:00
+   cd $PBS_O_WORKDIR
+   module load intel/mpi
+   mpirun -np 32 ./wrf.exe
+
+2) 提交命令：qsub run_wrf.pbs
+
+若使用SLURM调度系统，则用sbatch命令提交。脚本中需指定节点数、核心数、运行时间，并通过mpirun启动MPI并行计算。
+
+
+====================
+2）namelist.input参数解释
+====================
+
+&time_control
+run_hours = 18,
+  → 总模拟时长为18小时。从start_date开始运行18小时后结束。
+
+history_interval = 60, 60,
+  → 输出历史场的时间间隔，单位为分钟。此处两个域均为60分钟，即每小时输出一次模拟结果。
+
+frames_per_outfile = 1000, 1000,
+  → 每个输出文件中最多存放的时间帧数。设为1000意味着所有时次输出到同一个文件中，不会自动拆分。
+
+&domains
+time_step = 180,
+  → 模型积分时间步长，单位为秒。180秒=3分钟，WRF要求时间步长满足CFL稳定性条件（通常与网格距相关，约dx/10~dx/6较为合理）。
+
+e_we = 98, 118,
+  → 各域东西方向的网格点数。d01为98个点，d02为118个点。注意这是含边界在内的总格点数。
+
+e_sn = 70, 103,
+  → 各域南北方向的网格点数。d01为70个点，d02为103个点。
+
+e_vert = 30, 30,
+  → 垂直方向的层数。两个域均为30层。垂直层数越多，对大气垂直结构的刻画越精细，但计算量也越大。
+
+num_metgrid_levels = 32,
+  → metgrid输入数据的垂直层数。需与实际使用的再分析资料层数一致。
+
+num_metgrid_soil_levels = 4,
+  → metgrid输入数据的土壤层数。通常为4层（0-10cm, 10-40cm, 40-100cm, 100-200cm）。
+
+feedback = 1,
+  → 双向嵌套开关。1表示开启，子域的模拟结果会反馈（feed back）到父域，实现双向交互；0则为单向嵌套。
+
+smooth_option = 0,
+  → 地形平滑选项。0表示不对父域地形进行额外平滑处理。
+
+&bdy_control
+spec_bdy_width = 5,
+  → 指定边界区域的宽度（网格点数）。边界场在此区域内由外部数据逐步过渡到模式内部。
+
+spec_zone = 1,
+  → 指定区域宽度。最外层网格点完全使用外部提供的边界值。
+
+relax_zone = 4,
+  → 松弛区域宽度。在指定区域和内部区域之间，通过牛顿松弛（nudging）逐步过渡。
+
+specified = .true., .false.,
+  → 指定边界条件开关。第一个域为.true.（使用指定边界），第二个域为.false.（由父域提供边界）。
+
+nested = .false., .true.,
+  → 嵌套域标志。第一个域为.false.（非嵌套），第二个域为.true.（嵌套在第一个域内）。
+
+
+====================
+3）NCL绘图脚本逐行解释
+====================
+
+dir="./"
+  → 设置工作目录变量为当前目录。
+
+filename="wrfout_d02_2018-10-22_00:00:00"
+  → 设置WRF输出文件名。此为d02域、2018年10月22日00时起报的结果。
+
+a = addfile(dir+filename,"r")
+  → 以只读方式打开WRF输出文件，返回文件对象a。
+
+type = "pdf"
+  → 设置输出图像格式为PDF。
+
+pltres = True
+  → 启用默认绘图资源（plot resources）。
+
+mpres = True
+  → 启用默认地图资源（map resources）。
+
+mpres@mpOutlineSpecifiers = (/"China:states","India","Nepal",.../)
+  → 设置地图上需要绘制的行政区划边界。此处绘制中国各省界及周边国家国界。
+
+times = wrf_user_list_times(a)
+  → 从WRF文件中提取所有输出时刻的字符串列表。
+
+ntimes = dimsizes(times)
+  → 获取时间步总数。
+
+do it = 0,ntimes-1,4
+  → 循环遍历所有时间步，步长为4（即每隔4个时次取1个进行绘图）。
+
+t2 = wrf_user_getvar(a,"T2",it)
+  → 读取第it个时刻的2m气温（T2），单位为K。
+
+t2 = t2 - 273.15
+  → 将气温从开尔文转换为摄氏度。
+
+opts@cnFillOn = True
+  → 开启等值线填色（color fill），即用颜色填充等值线之间的区域。
+
+opts@ContourParameters = (/6.0, 36.0, 3.0/)
+  → 设置等值线参数：最小值6°C，最大值36°C，间隔3°C。
+
+u10 = wrf_user_getvar(a,"U10",it)
+  → 读取10m风的U分量（东西方向），单位m/s。
+
+v10 = wrf_user_getvar(a,"V10",it)
+  → 读取10m风的V分量（南北方向），单位m/s。
+
+spd10 = (u10*u10 + v10*v10)^(0.5)
+  → 计算10m风速大小（标量），即U和V分量的合成风速。
+
+p = wrf_user_getvar(a,"P",it)
+  → 读取扰动气压（perturbation pressure），即实际气压减去参考状态气压，单位Pa。
+
+pb = wrf_user_getvar(a,"PB",it)
+  → 读取基态气压（base state pressure），即WRF模式使用的参考大气气压，单位Pa。
+
+p = p + pb
+  → 计算总气压 = 扰动气压 + 基态气压，得到实际气压场。
+
+
+====================
+4）Python绘图脚本逐行解释
+====================
+
+from cartopy.mpl.ticker import LongitudeFormatter, LatitudeFormatter
+  → 从cartopy导入经纬度坐标格式化器，用于在地图刻度上显示"°E""°N"等标注。
+
+from wrf import getvar, interplevel
+  → 从wrf-python库导入两个核心函数：getvar用于提取WRF变量并自动计算派生量，interplevel用于在等压面上进行垂直插值。
+
+import netCDF4 as nc
+  → 导入netCDF4库，用于读取NetCDF格式的WRF输出文件。
+
+ncfile = nc.Dataset('wrfout_d01_2018-03-22_00:00:00')
+  → 打开WRF输出文件，返回Dataset对象。
+
+print('ncfile OK !')
+  → 打印确认信息，表示文件打开成功。
+
+ntimes = ncfile.dimensions['Time'].size
+  → 获取时间维的大小（时间步总数）。
+
+nlons = ncfile.dimensions['west_east'].size
+  → 获取东西方向网格点数。
+
+nlats = ncfile.dimensions['south_north'].size
+  → 获取南北方向网格点数。
+
+nlevs = ncfile.dimensions['bottom_top'].size
+  → 获取垂直层数。
+
+XLONG = ncfile.variables['XLONG'][0,:,:]
+  → 读取经度场（取第0个时刻，因为经纬度不随时间变化）。
+
+XLAT = ncfile.variables['XLAT'][0,:,:]
+  → 读取纬度场。
+
+leftlon = np.amin(XLONG)
+  → 获取模拟域最西边的经度值。
+
+leftlon = round(leftlon-0.5)
+  → 向下取整0.5度，作为地图显示的左边界（留出余量）。
+
+rightlon = np.amax(XLONG)
+  → 获取模拟域最东边的经度值。
+
+rightlon = round(rightlon+0.5)
+  → 向上取整0.5度，作为地图显示的右边界。
+
+lowerlat = np.amin(XLAT)
+  → 获取模拟域最南边的纬度值。
+
+lowerlat = round(lowerlat-0.5)
+  → 向下取整0.5度，作为地图显示的下边界。
+
+upperlat = np.amax(XLAT)
+  → 获取模拟域最北边的纬度值。
+
+upperlat = round(upperlat+0.5)
+  → 向上取整0.5度，作为地图显示的上边界。
+
+print("ntimes="+str(ntimes)) 等
+  → 打印各维度信息和地图边界范围，用于调试和确认数据读取正确。
+
+for i in range(0,ntimes,6):
+  → 循环遍历时间步，步长为6（每6个时次取1个）。
+
+p = getvar(ncfile, "pressure", i)
+  → 使用wrf-python获取第i个时刻的三维气压场（单位hPa）。getvar会自动将扰动气压和基态气压相加并转换单位。
+
+z = getvar(ncfile, "z", i)
+  → 获取第i个时刻的位势高度场（单位m）。
+
+ht_500mb = interplevel(z, p, 500.)
+  → 将位势高度插值到500hPa等压面上。
+
+ht_500mb = ht_500mb/10.
+  → 将单位从米（m）转换为位势米的1/10（即10gpm），对应天气图上常用的dagpm单位。
+
+ua = getvar(ncfile, "ua", i)
+  → 获取第i个时刻的U风分量（已插值到质量点）。
+
+va = getvar(ncfile, "va", i)
+  → 获取第i个时刻的V风分量（已插值到质量点）。
+
+u_500 = interplevel(ua, p, 500)
+  → 将U风插值到500hPa等压面。
+
+v_500 = interplevel(va, p, 500)
+  → 将V风插值到500hPa等压面。
+
+fig = plt.figure(figsize=(12,6), dpi=150)
+  → 创建画布，尺寸12×6英寸，分辨率150dpi。
+
+ax1 = plt.subplot(121, projection=proj)
+  → 创建左子图（1行2列第1个），使用地图投影。
+
+ax1.set_extent(Region, crs=proj_data)
+  → 设置子图的地理范围（经度/纬度边界）。
+
+levels = np.arange(300, 2400, 300)
+  → 设置位势高度等值线的级别：从300到2400，间隔300（单位dagpm）。
+
+
+====================
+5）D01 大气环流背景分析（≥100字）
+====================
+
+（配合 d01_circulation_*.png 三张图使用）
+
+从500hPa环流场演变来看，2025年4月29日12时（北京时，下同），模拟域（106°E-124°E，19°N-31°N）内500hPa位势高度呈南高北低分布，范围为5756-5894gpm。最大风速出现在北部（约28.5°N，114.3°E），达27.0m/s，表明该区域存在高空急流。500hPa水汽混合比在模拟域南部较高，最大值约5.0 g/kg，中层水汽含量相对有限。至18时，位势高度梯度略有增大，最大风速维持在26.8m/s，位置东移至约28.8°N、116.1°E。水汽分布变化不大，最大混合比4.8 g/kg。00时（4月30日），位势高度范围调整为5743-5898gpm，最大风速增至28.2m/s（仍位于28.8°N附近），风场切变有所增强。整体来看，此次飑线过程中，500hPa中层以偏西气流为主，北部存在明显的高空急流核（风速27-28 m/s），中层水汽含量有限（最大约5 g/kg），强盛的低层水汽输送和风场切变为对流系统的发展提供了环流条件。
+
+
+====================
+6）D02 地面气象要素分析（≥100字）
+====================
+
+（配合 d02_surface_*.png 三张图使用）
+
+从地面气象要素演变来看，2025年4月29日12时，D02模拟域（110°E-117°E，23°N-28°N）内2m气温呈南高北低分布，南部气温约28°C，北部约20°C，温度梯度较强。10m风速较弱，最大仅4.0 m/s（位于东南部沿海），无明显降水。至18时，模拟域西北部（约27.6°N，110°E）出现零星降水，最大累计降水量3.0mm，降水区域呈分散分布。伴随降水区域的气温下降至13-15°C（较12时降低约6-10°C），但降水范围较小。10m风速有所增大，最大达8.0 m/s（位于中部约24.6°N，113.5°E）。00时（4月30日），降水区域向东南方向扩展，累计降水量明显增加，最大达33.5mm（位于约25.2°N，110.1°E）。气温分布更加不均匀，降水区域低至13.5°C，而南部非降水区仍维持26°C左右。10m风速最大7.9 m/s（位于约26.7°N，115.3°E）。此次飑线过程的地面要素演变呈现出典型的中尺度对流系统特征：降水从西北部发展并向东南方向扩展，降水区域气温明显下降，风速在对流发展区域有所增大。925hPa水汽混合比在15 g/kg左右，表明低层水汽条件较为充沛。
